@@ -1,48 +1,47 @@
-FROM ubuntu:22.04
 
-LABEL maintainer="Taylor Otwell"
+FROM ubuntu:24.04
 
-ARG WWWGROUP
+ARG WWWGROUP=1000
 ARG NODE_VERSION=20
 
 WORKDIR /var/www/html
 
-ENV DEBIAN_FRONTEND noninteractive
+ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=UTC
 
-RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-RUN apt-get update \
-    && apt-get install -y gnupg gosu curl ca-certificates zip unzip git libcap2-bin libpng-dev python2 dnsutils librsvg2-bin fswatch postgresql-client \
-    && curl -sS 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x14aa40ec0831756756d7f66c4f4ea0aae5267a6c' | gpg --dearmor | tee /usr/share/keyrings/ppa_ondrej_php.gpg > /dev/null \
-    && echo "deb [signed-by=/usr/share/keyrings/ppa_ondrej_php.gpg] https://ppa.launchpadcontent.net/ondrej/php/ubuntu jammy main" > /etc/apt/sources.list.d/ppa_ondrej_php.list \
-    && apt-get update \
-    && apt-get install -y php8.3-cli php8.3-dev \
-       php8.3-sqlite3 php8.3-pgsql php8.3-gd php8.3-curl \
-       php8.3-imap php8.3-mbstring \
-       php8.3-xml php8.3-zip php8.3-bcmath \
-       php8.3-intl php8.3-readline \
-       php8.3-pcov php8.3-xdebug \
-    && curl -sLS https://getcomposer.org/installer | php -- --install-dir=/usr/bin/ --filename=composer \
-    && curl -sLS https://deb.nodesource.com/setup_$NODE_VERSION.x | bash - \
-    && apt-get install -y nodejs \
-    && npm install -g npm \
-    && apt-get -y autoremove \
+# Install system dependencies and PHP 8.3
+RUN apt-get update -o APT::Update::Error-Mode=any \
+    && apt-get install -y --no-install-recommends \
+       ca-certificates curl gnupg gosu zip unzip git libcap2-bin \
+       libpng-dev python3 dnsutils librsvg2-bin fswatch postgresql-client tzdata \
+       php8.3-cli php8.3-dev php8.3-sqlite3 php8.3-pgsql \
+       php8.3-gd php8.3-curl php8.3-imap php8.3-mbstring \
+       php8.3-xml php8.3-zip php8.3-bcmath php8.3-intl \
+       php8.3-readline php8.3-pcov php8.3-xdebug php8.3-opcache \
+    && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime \
+    && echo "$TZ" > /etc/timezone \
+    && curl -fsSL https://deb.nodesource.com/setup_${NODE_VERSION}.x -o /tmp/node-setup.sh \
+    && bash /tmp/node-setup.sh \
+    && apt-get install -y --no-install-recommends nodejs \
+    && npm install -g npm@10 \
     && apt-get clean \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+    && rm -rf /var/lib/apt/lists/* /tmp/node-setup.sh
 
-RUN setcap "cap_net_bind_service=+ep" /usr/bin/php8.3
+# Install Composer from its official image
+COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 
-# opcache.enable_cli is off by default, so php artisan serve recompiles the whole framework on every request
-RUN echo "opcache.enable_cli=1" > /etc/php/8.3/cli/conf.d/99-opcache-cli.ini
+# PHP configuration
+RUN setcap 'cap_net_bind_service=+ep' /usr/bin/php8.3 \
+    && echo 'opcache.enable_cli=1' > /etc/php/8.3/cli/conf.d/99-opcache-cli.ini
 
-RUN groupadd --force -g $WWWGROUP sail
-RUN useradd -ms /bin/bash --no-user-group -g $WWWGROUP -u 1337 sail
+# Create development user without GID conflicts
+RUN if ! getent group "$WWWGROUP" >/dev/null; then groupadd -g "$WWWGROUP" sail; fi \
+    && useradd -ms /bin/bash --no-user-group -g "$WWWGROUP" -u 1337 sail \
+    && chown sail:"$WWWGROUP" /var/www/html
 
-COPY . /var/www/html
+EXPOSE 80 5173
 
-RUN chown -R sail:sail /var/www/html
-
-EXPOSE 8000
-
-ENTRYPOINT ["/bin/sh", "-c", "until [ -f vendor/autoload.php ]; do echo 'Waiting for vendor/autoload.php...'; sleep 5; done; exec php artisan serve --host=0.0.0.0 --port=80"]
+# Keep the development container running
+CMD ["sleep", "infinity"]
